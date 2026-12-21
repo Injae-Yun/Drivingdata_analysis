@@ -42,12 +42,17 @@ for i, (b, f) in enumerate(zip(vel["bag_ns"].to_numpy(np.int64), vel["file"])):
     X = np.c_[SX, np.ones(len(SZ))]; Z = np.asarray(SZ)
     if len(Z) < 10:
         rows.append((t[i], np.nan, np.nan, np.nan, int(len(Z)))); continue
-    ok = np.ones(len(Z), bool)
-    for _ in range(3):
-        a, c = np.linalg.lstsq(X[ok], Z[ok], rcond=None)[0]
-        res = Z - (a * X[:, 0] + c); ok = np.abs(res) < 0.05
-        if ok.sum() < 8:
+    # Theil–Sen 초기 적합(쌍별 기울기 중앙값 + 절편 중앙값): 분리대 봉 같은 +45 cm 이상치 2개가 최소제곱 시작점을 끌어올려
+    # 트리밍이 잘못된 부분집합(앞쪽만)에 갇히는 문제를 막는다. 이후 잔차 5 cm 트리밍 + 최소제곱 마무리
+    xs_, zs_ = X[:, 0], Z
+    ii_, jj_ = np.triu_indices(len(xs_), 1); dx_ = xs_[jj_] - xs_[ii_]; good = np.abs(dx_) > 0.5
+    a = float(np.median((zs_[jj_] - zs_[ii_])[good] / dx_[good])); c = float(np.median(zs_ - a * xs_))
+    ok = np.abs(Z - (a * xs_ + c)) < 0.05
+    for _ in range(2):
+        if ok.sum() < 6:
             break
+        a, c = np.linalg.lstsq(X[ok], Z[ok], rcond=None)[0]
+        ok = np.abs(Z - (a * xs_ + c)) < 0.05
     rows.append((t[i], np.degrees(np.arctan(a)), np.nan, c * 100, int(ok.sum())))
 G2 = pd.DataFrame(rows, columns=["t", "pitch_deg", "roll_deg", "height_cm", "n"])
 G1 = pd.read_parquet("data/derived/ground_plane.parquet")
