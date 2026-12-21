@@ -80,13 +80,39 @@ Python 3.14 / rosbags (ROS 불필요, Windows에서 실행). 실행 순서: `ins
 - BSM 선행 버스 vs LiDAR 복도 거리: 겹치는 표본 15건뿐, 잔차 중앙값 +10 m(기준점 차이+측위 오차) → 결론 보류
 - 판단 로그: 차로변경 실행 4회(프레임 3.8%), 속도제한 모드 2회, 자동화 100%
 
-## 월드모델 구축·실증 가능성 판단 (2026-12-21)
-| 대상 | 가능성 | 근거 |
+## 월드모델 구축·실증 가능성 판단 (2026-12-21, `worldmodel/` 실험 반영)
+
+### 1차: 자유형 MLP (`scripts/worldmodel_feasibility.py`)
+(상태 31 + 행동 2) → Δ상태 MLP 256×256, 시간 순 70/30. 5 s 롤아웃 MAE v: 물리 0.17 < persistence 0.49 < MLP 0.67, yaw: 물리 0.0032 < persistence 0.016 < MLP 0.023. 관측(raycast)은 MLP 0.49 vs persistence 0.13.
+
+### 2차: physics-informed WM (`worldmodel/train_pwm.py`, 20-step 롤아웃 학습, GRU 환경 잠재 + bicycle 사전구조 + 잔차)
+| 5 s 롤아웃 MAE | physics on | physics off | persistence | 물리-only | 정지세계 warp |
+|---|---:|---:|---:|---:|---:|
+| v (m/s) | 0.168 | 0.185 | 0.482 | 0.167 | — |
+| yaw_rate (rad/s) | 0.0029 | 0.0121 | 0.0157 | 0.0032 | — |
+| raycast 28빔 | 0.166 | 0.170 | **0.122** | — | 0.206 |
+| d_front/80 | 0.265 | 0.271 | **0.122** | — | — |
+
+| 대상 | 판단 | 근거 |
 |---|---|---|
-| 자차 동역학 월드모델 (행동→v, yaw) | **가능하나 학습형보다 물리형이 맞음** | 5 s 롤아웃 MAE v: 물리 0.17 m/s < persistence 0.49 < MLP 0.67. yaw rate: 물리 0.0032 < persistence 0.016 < MLP 0.023. 11k 샘플 단일 주행으로는 256×256 MLP가 4-파라미터 bicycle 모델(축거·조향비·지연·언더스티어)을 못 이김 |
-| 센서 관측 월드모델 (raycast·d_front) | **이 데이터로는 불가** | 1 s 롤아웃 MAE raycast MLP 0.165 vs persistence 0.077, d_front 0.34 vs 0.06. 외부 객체의 흐름은 자차 행동으로 결정되지 않고, 단일 노선 16k 스텝은 잠재 동역학(RSSM)을 일반화시키기엔 부족 |
-| 이미지 월드모델 | 불가 | 24k 프레임·단일 장면·단일 조명 |
-| Automobile_2d 정책 실증 (오프라인) | **가능 (체크포인트 필요)** | 실로그의 raycast 28빔·ego 5차원·goal 3차원을 그대로 관측으로 넣어 PPO/Dreamer 정책 출력(조향·가감속)과 실제 SWA_cmd·Ax_cmd의 일치도(action agreement)·TTC 개입률을 측정. `runs/`는 git 제외라 로컬 체크포인트 필요 |
-| 시뮬레이터 실증 (closed-loop) | **가능** | Automobile_2d Phase 7의 세종 ITS 노드링크 그래프와 같은 지역. 이 로그의 RTK 궤적을 경로로, BSM 주변 버스 궤적을 IDM 대신 재생해 "실제 교통 로그 위 closed-loop" 시나리오 구성 가능 |
+| 자차 동역학 월드모델 | **성립하되 물리 사전구조가 필수** | physics on = 물리-only, physics off는 yaw 4배 악화. 11k 샘플에서 신경망은 자전거 공식을 스스로 못 배운다 |
+| 환경 관측 월드모델 | **이 데이터로는 불가** | GRU 잠재도, "정지 세계 + 자차 운동" 물리 warp도 persistence를 못 이김. 같은 도로를 따라가면 raycast 분포가 거의 바뀌지 않아 persistence가 상한. 더 많은 주행·노선·동적 객체 라벨 필요 |
+| 이미지 월드모델 | 불가 | 24k 프레임·단일 장면 |
+| Automobile_2d 정책 실증 (오프라인) | **가능 (체크포인트 필요)** | 실로그 raycast 28빔·ego·goal 관측 → 정책 출력 vs 실제 SWA_cmd·Ax_cmd 일치도, 안전 필터 개입률. `runs/`는 git 제외라 로컬 체크포인트 필요 |
+| Automobile_2d 차량 모델 실증 | **수행 (3차)** | 시뮬레이터 `vehicle.py`를 실제 제어 로그로 구동: 승용차 기본 1.27 m → bus_sejong 0.39 m (5 s FDE) |
+| 시뮬레이터 closed-loop 재생 | 가능 | 세종 ITS 노드링크(Phase 7)와 같은 지역. RTK 궤적을 경로로, BSM 주변 버스를 IDM 대신 재생 |
+
+### 3차: 시뮬레이터 차량 모델 실증 (`worldmodel/sim_vehicle_replay.py`)
+Automobile_2d의 `src/env/vehicle.py`(Phase 10 커밋)를 수정 없이 import해 실제 CAN 조향각·차속으로 구동하고 RTK 궤적과 비교(5 s 개루프, 창 197개, v > 1 m/s).
+
+| 설정 | 5 s FDE 평균 | 중앙값 | 90분위 | 종단 heading 오차 |
+|---|---:|---:|---:|---:|
+| A 승용차 기본 (L 2.5) | 1.27 m | 0.73 | 3.09 | 3.69° |
+| B 버스 축거만 (L 4.1) | 0.43 m | 0.39 | 0.80 | 0.69° |
+| C `bus_sejong.yaml` (L 4.1 + 지연 0.2 s + K_us 0.012) | **0.39 m** | 0.37 | 0.67 | 0.71° |
+
+→ 시뮬레이터의 실제 코드 경로(지연 큐, L_eff)가 실차 궤적을 5 s에 0.39 m로 재현한다. 축거 교정이 오차의 2/3를 줄이고(A→B), Phase 10 P1의 지연·언더스티어 항이 나머지를 더 줄인다(B→C, 90분위 0.80→0.67 m). 정책(PPO/Dreamer) 실증은 체크포인트가 있어야 가능.
+
+주의: 모두 단일 주행 814 s·CPU 1분 수준의 가벼운 실험이다. 결론의 방향(물리 사전구조 필수, 환경 WM 데이터 한계)은 분명하지만 수치 자체는 노선 하나의 결과다.
 
 → 권고: (1) RSSM 동역학 헤드에 bicycle 사전구조(L·ratio, 지연, 언더스티어)를 넣고 잔차만 학습, (2) TTCSafetyShield를 상대속도 기반으로 교체, (3) 정책 실증은 로컬 체크포인트로 오프라인 action agreement부터
