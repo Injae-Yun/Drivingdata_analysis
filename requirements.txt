@@ -1,0 +1,12 @@
+rosbags>=0.10
+numpy
+pandas
+pyarrow
+scipy
+scikit-learn
+pyproj
+matplotlib
+pillow
+pyyaml
+tqdm
+openpyxl
