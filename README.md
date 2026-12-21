@@ -1,4 +1,4 @@
-# real_AV — 실주행 로그 기반 자율주행 파이프라인 검증
+# Drivingdata_analysis (real_AV) — 실주행 로그 기반 자율주행 파이프라인 검증
 
 실제 자율주행 버스의 ROS1 bag 주행 로그(세종 자율주행 테스트베드 실증, 2021-11-24, 814 s, 13.3 GB)를 ROS 설치 없이 재추출해
 차량 운동학 모델 동정, CAN 역추적, 측위 융합, LiDAR BEV·raycast 에뮬레이션, V2X 신호 거동, 월드모델 가능성을 검증한 개인 프로젝트.
@@ -31,6 +31,7 @@ Python 3.14 / rosbags (ROS 불필요, Windows에서 실행). 실행 순서: `ins
 ## 단계
 | 단계 | 스크립트 | 산출물 | 상태 |
 |---|---|---|---|
+| S0 탐색 | Foxglove Studio | ROS 설치 없이 bag을 열어 전방 카메라·Velodyne 3D·RTK 궤적·V2X 토픽을 한 화면에서 재생, 토픽 구조와 센서 동기(카메라 30 Hz·LiDAR 20 Hz·RTK 200 Hz) 파악 → 재추출 설계 | 완료 2025-08 |
 | S1 점검 | `scripts/inspect_bag.py` | `reports/bag_inspection.json` (40 토픽, 커스텀 msgdef 43종 등록, 39/40 역직렬화) | 완료 2026-12-21 |
 | S1 추출 | `scripts/extract_bag.py` | `data/extracted/<topic>.parquet`, 이미지 jpg, 포인트클라우드 npz, `_extract_summary.json` | 완료 2026-12-21 (792 s, 3,208,921 msgs, 실패 814 = pim_rx) |
 | S1 데이터 카드 | `scripts/data_card.py` | `reports/DATA_CARD.md` | 완료 2026-12-21 |
