@@ -39,9 +39,9 @@ def rmse(a, b):
 # 1-step
 pred = sy.inverse_transform(model.predict(sx.transform(X[ntr:])))
 r1 = rmse(pred, Y[ntr:]); r1_persist = rmse(np.zeros_like(Y[ntr:]), Y[ntr:])
-# 다중 스텝 롤아웃: MLP vs persistence vs 물리 모델(S2: yaw_rate = v/L·tan((SWA−off)/ratio), L·ratio≈89 m, off −4.2°, 지연 0.3 s; v += Ax_cmd·dt)
+# 다중 스텝 롤아웃: MLP vs persistence vs 물리 모델(S2/S2c: yaw_rate = v/(L+K_us·v²)·tan((SWA−off)/ratio), L 4.1, ratio 21.7, off −4.2°, 지연 0.3 s; v += Ax_cmd·dt). 2026-12-21 수정: 이전 판은 tan 안에서 조향비 나눗셈이 빠져 물리 yaw가 과소평가됨
 Sv, Av = S[:-1][ok][ntr:], A[:-1][ok][ntr:]
-DT = 0.05; LR, OFF, DLY = 89.0, -4.2, 6  # L·ratio (m), 조향 영점(deg), 지연 샘플(0.3 s)
+DT = 0.05; L_, RATIO_, OFF, DLY, KUS = 4.1, 21.7, -4.2, 6, 0.012  # 축거, 조향비, 영점(deg), 지연 샘플(0.3 s), 언더스티어
 
 
 def rollout(H):
@@ -54,7 +54,7 @@ def rollout(H):
             s = s + ds; traj.append(s.copy())
             swa = Av[s0 + k - DLY, 0] * 300.0
             v_phy = max(0.0, v_phy + Av[s0 + k, 1] * DT)
-            phy.append([v_phy, v_phy / LR * np.tan(np.deg2rad(swa - OFF)) * 1.0])
+            phy.append([v_phy, v_phy / (L_ + KUS * v_phy ** 2) * np.tan(np.deg2rad((swa - OFF) / RATIO_))])
         traj = np.array(traj); true = Sv[s0 + 1: s0 + 1 + H]; phy = np.array(phy)
         errs.append(np.abs(traj - true).mean(0)); errs_p.append(np.abs(Sv[s0][None] - true).mean(0))
         errs_phy.append(np.abs(phy - true[:, :2]).mean(0))
