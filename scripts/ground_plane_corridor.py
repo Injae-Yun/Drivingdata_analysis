@@ -1,0 +1,84 @@
+"""바닥 평면 적합 v2: 차량 경로 중심선을 따르는 노면 복도 + 하단 포락선(lower envelope)만 사용.
+
+v1(ground_plane_drift.py): 반경 3~25 m, z<0.6의 모든 점 → 연석·승강장·배수 경사가 섞임
+v2: route_manager_center_line(차량 프레임, 1 m 간격)에서 횡거리 < 1.6 m, 경로거리 −20~+30 m인 점만 쓰고,
+    경로 1 m 구간마다 가장 낮은 점 5개(하단 포락선)만 남겨 평면 적합 → 노면 위 물체(차·사람·풀)와 측면 구조물 제거
+출력: reports/ground_plane_corridor.md, ground_plane_corridor.png (v1 vs v2 비교)
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from scipy.ndimage import median_filter
+from scipy.spatial import cKDTree
+
+ex = Path("data/extracted"); stride = int(sys.argv[1]) if len(sys.argv) > 1 else 2
+vel = pd.read_parquet(ex / "velodyne_pointcloud.parquet").iloc[::stride].reset_index(drop=True)
+cl = pd.read_parquet(ex / "route_manager_center_line.parquet", columns=["bag_ns", "x", "y"]); cts = cl["bag_ns"].to_numpy(np.int64)
+t0 = int(vel["bag_ns"].iloc[0]); t = (vel["bag_ns"].to_numpy(np.int64) - t0) / 1e9
+rows = []
+for i, (b, f) in enumerate(zip(vel["bag_ns"].to_numpy(np.int64), vel["file"])):
+    P = np.load(ex / f)["points"]; x, y, z = P[:, 0], P[:, 1], P[:, 2]
+    j = min(np.searchsorted(cts, b), len(cts) - 1)
+    if j > 0 and abs(cts[j - 1] - b) < abs(cts[j] - b):
+        j -= 1
+    cx = np.asarray(cl["x"].iloc[j])[:130]; cy = np.asarray(cl["y"].iloc[j])[:130]
+    s_path = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(cx), np.diff(cy)))]); s_path -= s_path[np.argmin(np.hypot(cx, cy))]
+    pre = (np.abs(x) < 35) & (np.abs(y) < 12) & (z < 0.6) & (z > -1.5)
+    dd, ii = cKDTree(np.c_[cx, cy]).query(np.c_[x[pre], y[pre]])
+    inc = (dd < 1.6) & (s_path[ii] > -20) & (s_path[ii] < 30)
+    xs, ys, zs, seg = x[pre][inc], y[pre][inc], z[pre][inc], ii[inc]
+    # 하단 포락선: 경로 구간(중심선 정점 인덱스)별 가장 낮은 5점
+    keep = np.zeros(len(zs), bool)
+    for k in np.unique(seg):
+        idx = np.where(seg == k)[0]
+        if len(idx) >= 3:
+            keep[idx[np.argsort(zs[idx])[:5]]] = True
+    X = np.c_[xs[keep], ys[keep], np.ones(keep.sum())]; Z = zs[keep]
+    if len(Z) < 30:
+        rows.append((t[i], np.nan, np.nan, np.nan, int(len(Z)))); continue
+    ok = np.ones(len(Z), bool)
+    for _ in range(3):
+        a, bb, c = np.linalg.lstsq(X[ok], Z[ok], rcond=None)[0]
+        res = Z - (a * X[:, 0] + bb * X[:, 1] + c); ok = np.abs(res) < 0.08
+        if ok.sum() < 20:
+            break
+    rows.append((t[i], np.degrees(np.arctan(a)), np.degrees(np.arctan(bb)), c * 100, int(ok.sum())))
+G2 = pd.DataFrame(rows, columns=["t", "pitch_deg", "roll_deg", "height_cm", "n"])
+G1 = pd.read_parquet("data/derived/ground_plane.parquet")
+win = int(30 / (0.05 * stride)) | 1
+for G in (G1, G2):
+    for c in ("pitch_deg", "roll_deg", "height_cm"):
+        v = G[c].to_numpy(); v = np.where(np.isfinite(v), v, np.nanmedian(v))
+        G[c + "_slow"] = median_filter(v, size=win, mode="nearest")
+G2.to_parquet("data/derived/ground_plane_corridor.parquet", index=False)
+odom = pd.read_parquet(ex / "rt_odom.parquet", columns=["bag_ns", "twist.twist.linear.x"]); odom["t"] = (odom["bag_ns"].to_numpy(np.int64) - t0) / 1e9
+v = np.interp(G2["t"], odom["t"], odom["twist.twist.linear.x"]); stopped = v < 0.3
+
+md = ["# 바닥 평면 적합 v2 — 경로 복도 + 하단 포락선 (v1 전체 근거리 점과 비교)", "",
+      f"- 프레임 {len(G2):,}, v2 적합 점 평균 {G2['n'].mean():.0f} (v1 {G1['n_inlier'].mean():,.0f})", "",
+      "| 성분 | v1 평균 ± std | v2 평균 ± std | v1 정차 중 std | v2 정차 중 std | v1 느린 성분 범위 | v2 느린 성분 범위 |", "|---|---:|---:|---:|---:|---:|---:|"]
+for c, u in (("pitch_deg", "°"), ("roll_deg", "°"), ("height_cm", "cm")):
+    md.append(f"| {c} | {G1[c].mean():+.2f} ± {G1[c].std():.2f}{u} | {G2[c].mean():+.2f} ± {G2[c].std():.2f}{u} | {G1.loc[stopped, c].std():.2f} | {G2.loc[stopped, c].std():.2f} | {G1[c+'_slow'].min():+.2f}~{G1[c+'_slow'].max():+.2f} | {G2[c+'_slow'].min():+.2f}~{G2[c+'_slow'].max():+.2f} |")
+md += ["", "## 해석", "",
+       "- v2는 차량이 실제로 지나갈 노면만 보므로 정류장 승강장·연석·배수 경사의 영향이 빠진다. 정차 중 표준편차가 v1보다 작아지면 그 효과가 확인된 것",
+       "- 하단 포락선은 노면 위에 있는 물체(앞차·보행자·풀)를 자동으로 배제한다. 대신 점 수가 적어 잡음은 약간 커질 수 있다",
+       "- 남는 느린 성분이 교정 오프셋(상수)인지 노면 경사인지는 여전히 IMU 느린 성분과 함께 봐야 한다"]
+Path("reports/ground_plane_corridor.md").write_text("\n".join(md), encoding="utf-8"); print("\n".join(md))
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+fig, ax = plt.subplots(3, 1, figsize=(15, 9), sharex=True)
+for k, (c, lab) in enumerate((("pitch_deg", "pitch (deg)"), ("roll_deg", "roll (deg)"), ("height_cm", "ground z (cm)"))):
+    ax[k].plot(G1["t"], G1[c], lw=0.5, alpha=0.5, color="tab:blue", label="v1 all near points")
+    ax[k].plot(G2["t"], G2[c], lw=0.6, alpha=0.8, color="tab:red", label="v2 route corridor + lower envelope")
+    ax[k].plot(G2["t"], G2[c + "_slow"], lw=2, color="darkred", label="v2 slow (30 s median)")
+    ax[k].fill_between(G2["t"], ax[k].get_ylim()[0] if k else -5, ax[k].get_ylim()[1] if k else 5, where=stopped, color="gray", alpha=0.12, label="stopped" if k == 0 else None)
+    ax[k].set_ylabel(lab); ax[k].legend(fontsize=8, loc="upper right")
+ax[0].set_title("ground plane: v1 (all near-field points) vs v2 (points on the vehicle's own route corridor, lower envelope)")
+ax[2].set_xlabel("t (s)")
+fig.tight_layout(); fig.savefig("reports/ground_plane_corridor.png", dpi=110)
