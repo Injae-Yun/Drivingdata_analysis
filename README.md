@@ -1,4 +1,4 @@
-# Drivingdata_analysis (real_AV) — 실주행 로그 기반 자율주행 파이프라인 검증
+# Drivingdata_analysis — 실주행 로그 기반 자율주행 파이프라인 검증
 
 실제 자율주행 버스의 ROS1 bag 주행 로그(세종 자율주행 테스트베드 실증, 2021-11-24, 814 s, 13.3 GB)를 ROS 설치 없이 재추출해
 차량 운동학 모델 동정, CAN 역추적, 측위 융합, LiDAR BEV·raycast 에뮬레이션, V2X 신호 거동, 월드모델 가능성을 검증한 개인 프로젝트.
