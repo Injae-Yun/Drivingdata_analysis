@@ -1,9 +1,9 @@
-# Automobile_2d 개선 제안 — real_AV 실주행 로그 분석 결과 반영
+# Automobile_2d 개선 제안 — Drivingdata_analysis 실주행 로그 분석 결과 반영
 
-> **사용자용 메모(복사하지 않음):** 아래 ```text 블록만 복사해 Automobile_2d 저장소의 Claude Code에 붙여 넣으세요. 블록은 다른 PC·저장소에서 아무 파일도 열지 않고 실행할 수 있도록 필요한 수치와 파일 스키마를 모두 안에 담았습니다. 근거 리포트 원본은 이 PC의 real_AV 폴더 안 reports 하위(kinematics_fit_can_L4.1.md, understeer.md, localization.md, bev.md, bev_ttc.md, worldmodel_feasibility.md)에 있고, 실주행 원본 데이터는 비공개입니다.
+> **사용자용 메모(복사하지 않음):** 아래 ```text 블록만 복사해 Automobile_2d 저장소의 Claude Code에 붙여 넣으세요. 블록은 다른 PC·저장소에서 아무 파일도 열지 않고 실행할 수 있도록 필요한 수치와 파일 스키마를 모두 안에 담았습니다. 근거 리포트 원본은 이 PC의 Drivingdata_analysis 로컬 폴더 안 reports 하위(kinematics_fit_can_L4.1.md, understeer.md, localization.md, bev.md, bev_ttc.md, worldmodel_feasibility.md)에 있고, 실주행 원본 데이터는 비공개입니다.
 
 ```text
-나는 Automobile_2d(2D 자율주행 RL 프로젝트)의 작성자다. 실제 자율주행 버스의 주행 로그(세종 테스트베드, 814초, RTK·IMU·CAN·LiDAR·V2X)를 별도 프로젝트(real_AV)에서 분석했고, 그 결과를 이 저장소의 설계에 반영하려 한다. 아래 5개 제안을 검토하고 우선순위 순으로 구현 계획을 세운 뒤, 합의되면 구현해줘. 실주행 원본 데이터는 이 저장소에 넣지 않는다(비공개). 집계 수치와 파생 피처만 쓴다.
+나는 Automobile_2d(2D 자율주행 RL 프로젝트)의 작성자다. 실제 자율주행 버스의 주행 로그(세종 테스트베드, 814초, RTK·IMU·CAN·LiDAR·V2X)를 별도 저장소(Drivingdata_analysis)에서 분석했고, 그 결과를 이 저장소의 설계에 반영하려 한다. 아래 5개 제안을 검토하고 우선순위 순으로 구현 계획을 세운 뒤, 합의되면 구현해줘. 실주행 원본 데이터는 이 저장소에 넣지 않는다(비공개). 집계 수치와 파생 피처만 쓴다.
 
 [실주행 로그에서 확인된 사실 — 제안의 근거]
 F1. 차량 운동학: Kinematic Bicycle Model이 실차 yaw rate를 R² 0.988로 설명하지만, 두 가지가 빠져 있었다.
@@ -32,12 +32,12 @@ P4 (src/agent/world_model/rssm.py) 물리 사전구조(physics prior)
     - RSSM의 결정론적 경로에 ego 상태(v, θ, δ)의 다음 값을 bicycle 모델로 먼저 계산하고, 네트워크는 그 잔차만 학습하도록 옵션(physics_prior=True)을 추가. 잠재 상태는 외부 객체 흐름(다른 차량·구조물)만 담도록 분리.
     - 수용 기준: wm 학습에서 ego 상태 재구성 손실이 physics_prior=False 대비 낮고, 상상 롤아웃 발산 표(ctx 20, horizon 30)에서 ego 상태 오차가 감소.
 P5 (scripts/) 오프라인 정책 실증 스크립트 `eval_offline_real.py`
-    - 입력: real_AV가 만든 `lidar_features.parquet`(프레임별 beam00~27 정규화 거리, v, d_front, bag_ns)와 실제 제어 명령(SWA_cmd, Ax_cmd)을 합친 CSV(비공개, 경로만 인자로 받음).
+    - 입력: Drivingdata_analysis가 만든 `lidar_features.parquet`(프레임별 beam00~27 정규화 거리, v, d_front, bag_ns)와 실제 제어 명령(SWA_cmd, Ax_cmd)을 합친 CSV(비공개, 경로만 인자로 받음).
     - 처리: 실로그 관측(raycast 28 + ego 5 + goal 3; goal은 경로 중심선 전방 20 m 점으로 생성)을 정책 체크포인트에 넣어 행동을 뽑고, 실제 명령과의 일치도(조향 부호 일치율, 가감속 상관, MAE)와 안전 필터 개입률을 계산.
     - 출력: 마크다운 표 + 산점도. 저장소에는 집계 결과만 커밋.
     - 주의: 실차는 버스(제원 P1의 bus_sejong.yaml)이므로 ego_state 정규화 범위(속도 상한 등)를 설정에서 읽도록.
 
-[real_AV 파생 파일 스키마 — P5 입력 설계용. 파일 자체는 이 저장소에 없고 실행 시 경로를 인자로 받는다]
+[Drivingdata_analysis 파생 파일 스키마 — P5 입력 설계용. 파일 자체는 이 저장소에 없고 실행 시 경로를 인자로 받는다]
 - `lidar_features.parquet` (16,123행, LiDAR 프레임당 1행, 약 20 Hz)
   bag_ns:int64(타임스탬프 ns), n_pts:int, n_obst:int, d_front:float(경로 복도 최근접 장애물 거리 m, 없으면 NaN), n_clusters:int,
   v:float(자차 속도 m/s), beam00..beam27:float(28빔 정규화 거리 0~1, 1=최대거리까지 무적중; 빔 순서 = front_long 8(−15°..+15°), front_left 6(+15°..+105°), front_right 6(−105°..−15°), rear 8(105°..255°)),
@@ -50,5 +50,5 @@ P5 (scripts/) 오프라인 정책 실증 스크립트 `eval_offline_real.py`
 - 먼저 현재 코드(vehicle.py, safety_shield.py, world.py, rssm.py, eval_sejong_route.py)를 읽고, 각 제안이 기존 구조와 충돌하는 지점을 짚어줘.
 - P1→P2→P3 순으로 구현하고 각 단계마다 pytest 전체 통과를 확인한 뒤 다음으로 넘어가. P4·P5는 계획만 먼저 제시.
 - 모든 새 기본값은 기존 동작을 바꾸지 않아야 한다(옵트인).
-- PLAN.md에 "Phase 10: 실주행 로그 기반 교정" 섹션을 추가하고 위 F1~F5 수치를 출처(real_AV, 2026-12-21)와 함께 기록해줘.
+- PLAN.md에 "Phase 10: 실주행 로그 기반 교정" 섹션을 추가하고 위 F1~F5 수치를 출처(Drivingdata_analysis, 2026-12-21)와 함께 기록해줘.
 ```
